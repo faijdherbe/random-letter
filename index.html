@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Woordenspel dobbelsteen</title>
+<meta name="theme-color" content="#6f4568">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<style>
+:root { --table: #6f4568; --page: color-mix(in srgb, var(--table) 45%, black); --panel: color-mix(in srgb, var(--table) 35%, black); }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; background: var(--page); color: #f6efe0; font: 16px/1.5 system-ui, sans-serif; }
+#stage { position: relative; flex: 1; min-height: 300px; cursor: pointer; overflow: hidden; }
+#stage canvas { position: absolute; inset: 0; display: block; }
+#flat { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 160px; font-weight: 700; }
+#big { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--panel) 85%, transparent); color: #f2b84b; font-size: min(60vh, 85vw); font-weight: 800; line-height: 1; opacity: 0; pointer-events: none; }
+#big.show { animation: pop 2.5s ease-out; }
+@keyframes pop { 0% { opacity: 0; transform: scale(0.3); } 10% { opacity: 1; transform: scale(1.08); } 16%, 80% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { @keyframes pop { 0%, 99% { opacity: 1; } 100% { opacity: 0; } } }
+#panel { padding: 12px 16px 20px; background: var(--panel); text-align: center; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin-bottom: 10px; }
+button, input { min-height: 44px; padding: 0 16px; border: 1px solid #a88aa2; border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+input { width: 72px; padding: 0 8px; background: var(--panel); text-align: center; }
+input[type="color"] { padding: 4px; cursor: pointer; }
+#duration { display: flex; gap: 8px; align-items: center; }
+button:focus-visible, input:focus-visible { outline: 3px solid #f2b84b; outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: default; }
+#roll { background: #f2b84b; border-color: #f2b84b; color: #17202a; font-weight: 700; padding: 0 32px; }
+#clock { min-width: 80px; font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#message { min-height: 24px; margin: 0; color: #ffd27a; }
+#used { margin: 0 0 8px; }
+summary { min-height: 44px; line-height: 44px; cursor: pointer; }
+#letters button { width: 44px; padding: 0; color: #cbb5c6; }
+#letters button[aria-pressed="true"] { background: #f6efe0; border-color: #f6efe0; color: #3a2036; font-weight: 700; }
+#fullscreen { position: absolute; top: 12px; right: 12px; z-index: 1; background: var(--panel); }
+#sound { position: absolute; top: 12px; left: 12px; z-index: 1; background: var(--panel); }
+body.full #panel .extra { display: none; }
+body.full #panel { padding-bottom: 12px; }
+body.full .row { margin-bottom: 4px; }
+body.full #clock { min-width: 130px; font-size: 56px; line-height: 1; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+</style>
+</head>
+<body>
+<h1 class="sr-only">Woordenspel dobbelsteen</h1>
+<div id="stage"><div id="flat" aria-hidden="true"></div><div id="big" aria-hidden="true"></div></div>
+<button id="sound">Geluid uitzetten</button>
+<button id="fullscreen">Volledig scherm</button>
+<main id="panel">
+<div class="row">
+<button id="roll">Gooi</button>
+<button id="timer">Start timer</button>
+<span id="clock">3:00</span>
+<div id="duration" class="extra">
+<input id="minutes" type="number" inputmode="numeric" min="0" max="10" value="3">
+<label for="minutes">min</label>
+<input id="seconds" type="number" inputmode="numeric" min="0" max="59" value="0">
+<label for="seconds">sec</label>
+</div>
+</div>
+<p id="message" aria-live="polite"></p>
+<p id="used">Laatste letters: geen</p>
+<button id="reset" class="extra">Gegooide letters wissen</button>
+<details class="extra">
+<summary>Instellingen</summary>
+<div class="row">
+<label for="color">Achtergrondkleur</label>
+<input id="color" type="color" value="#6f4568">
+<button id="color-reset">Standaardkleur</button>
+</div>
+<p>Letters op de dobbelsteen</p>
+<div id="letters" class="row"></div>
+</details>
+</main>
+
+<script id="logic">
+const ALPHABET = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+const DEFAULT_OFF = [...'QUVXYZ'];
+const DEFAULT_COLOR = '#6f4568';
+const FACE_COUNT = 20;
+const COOLDOWN = 10;
+const MAX_SECONDS = 10 * 60;
+
+function shuffle(items, random = Math.random) {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+function blockedLetters(history) {
+  return history.slice(-COOLDOWN);
+}
+
+// Een gegooide letter doet de volgende 10 beurten niet mee.
+function pickLetter(active, history, random = Math.random) {
+  const blocked = blockedLetters(history);
+  const pool = active.filter(letter => !blocked.includes(letter));
+  return pool.length ? pool[Math.floor(random() * pool.length)] : null;
+}
+
+// Vult alle 20 vlakken; de gegooide letter staat altijd op vlak 0.
+function lettersForFaces(active, rolled, random = Math.random) {
+  const others = shuffle(active.filter(letter => letter !== rolled), random);
+  const ordered = [rolled, ...others];
+  return Array.from({ length: FACE_COUNT }, (_, i) => ordered[i % ordered.length]);
+}
+
+function toColor(value) {
+  return /^#[0-9a-f]{6}$/i.test(value ?? '') ? value : DEFAULT_COLOR;
+}
+
+// Telt de velden op tot hele seconden, van 0:00 (geen timer) tot en met 10:00.
+function toDuration(minutes, seconds) {
+  const total = Math.round((Number(minutes) || 0) * 60 + (Number(seconds) || 0));
+  return Math.min(MAX_SECONDS, Math.max(0, total));
+}
+
+function formatTime(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+</script>
+
+<script type="module">
+// Alle Pages-sites van een account delen dezelfde opslag, vandaar de prefix.
+const STORAGE_PREFIX = 'woordenspel-dobbelsteen:';
+const $ = id => document.getElementById(id);
+const active = new Set(ALPHABET.filter(letter => !DEFAULT_OFF.includes(letter)));
+let history = [];
+let rolling = false;
+let ticker = null;
+let audio = null;
+let muted = false;
+let duration = 180;
+
+// Browsers staan geluid pas toe na een tik of klik, dus dit draait bij elke bediening.
+function unlockAudio() {
+  try {
+    audio ??= new AudioContext();
+    if (audio.state !== 'running') audio.resume().catch(() => {});
+  } catch (error) {
+    console.warn('Geluid niet beschikbaar', error);
+  }
+}
+
+function connectGain(source, volume, start, duration) {
+  const gain = audio.createGain();
+  gain.gain.setValueAtTime(volume, start);
+  gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+  source.connect(gain).connect(audio.destination);
+}
+
+function playTone(frequency, volume, duration, delay = 0, type = 'triangle') {
+  if (!audio || muted) return;
+  const start = audio.currentTime + delay;
+  const oscillator = audio.createOscillator();
+  oscillator.type = type;
+  oscillator.frequency.value = frequency;
+  connectGain(oscillator, volume, start, duration);
+  oscillator.start(start);
+  oscillator.stop(start + duration);
+}
+
+function playKnock(volume) {
+  if (!audio || muted) return;
+  const length = Math.floor(audio.sampleRate * 0.08);
+  const buffer = audio.createBuffer(1, length, audio.sampleRate);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) samples[i] = Math.random() * 2 - 1;
+  const source = audio.createBufferSource();
+  const filter = audio.createBiquadFilter();
+  source.buffer = buffer;
+  filter.type = 'bandpass';
+  filter.frequency.value = 900 + Math.random() * 500;
+  source.connect(filter);
+  connectGain(filter, volume, audio.currentTime, 0.08);
+  source.start();
+  playTone(170, volume * 0.6, 0.09, 0, 'sine');
+}
+
+function playLanding() {
+  playTone(660, 0.35, 0.18);
+  playTone(990, 0.35, 0.4, 0.12);
+}
+
+function playAlarm() {
+  for (let i = 0; i < 4; i++) {
+    playTone(880, 0.5, 0.18, i * 0.4, 'square');
+    playTone(660, 0.5, 0.18, i * 0.4 + 0.2, 'square');
+  }
+}
+
+async function createDie(stage) {
+  const THREE = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js');
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.domElement.setAttribute('aria-hidden', 'true');
+  stage.prepend(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+  scene.add(new THREE.HemisphereLight('#ffffff', '#8090a0', 1.8));
+  const light = new THREE.DirectionalLight('#fff4dd', 2.4);
+  light.position.set(-4, 5, 9);
+  light.castShadow = true;
+  light.shadow.mapSize.set(2048, 2048);
+  Object.assign(light.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9 });
+  scene.add(light);
+
+  const radius = 1.5;
+  const geometry = new THREE.IcosahedronGeometry(radius, 0);
+  const points = geometry.attributes.position;
+  const corner = i => new THREE.Vector3().fromBufferAttribute(points, i);
+  const restHeight = corner(0).add(corner(1)).add(corner(2)).divideScalar(3).length();
+
+  const table = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshStandardMaterial({ color: DEFAULT_COLOR, roughness: 1 }));
+  table.position.z = -restHeight;
+  table.receiveShadow = true;
+  scene.add(table);
+
+  const die = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#f6efe0', roughness: 0.45, flatShading: true }));
+  die.castShadow = true;
+  die.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineBasicMaterial({ color: '#b9a985' })));
+  scene.add(die);
+
+  const faces = Array.from({ length: FACE_COUNT }, (_, i) => {
+    const center = corner(i * 3).add(corner(i * 3 + 1)).add(corner(i * 3 + 2)).divideScalar(3);
+    const normal = center.clone().normalize();
+    const up = corner(i * 3).sub(center).normalize();
+    const right = up.clone().cross(normal);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    const material = new THREE.MeshStandardMaterial({ map: texture, transparent: true, roughness: 0.6, depthWrite: false });
+    const label = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), material);
+    label.position.copy(center).addScaledVector(normal, 0.005);
+    label.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, normal));
+    die.add(label);
+    return { canvas, texture, label };
+  });
+
+  function setLetters(letters) {
+    faces.forEach(({ canvas, texture }, i) => {
+      const context = canvas.getContext('2d');
+      context.clearRect(0, 0, 256, 256);
+      context.fillStyle = '#3a2036';
+      context.font = '700 210px system-ui, sans-serif';
+      context.textAlign = 'center';
+      context.textBaseline = 'alphabetic';
+      context.fillText(letters[i], 128, 203);
+      texture.needsUpdate = true;
+    });
+  }
+
+  function render() {
+    renderer.render(scene, camera);
+  }
+
+  function resize() {
+    const width = stage.clientWidth;
+    const height = stage.clientHeight;
+    renderer.setSize(width, height);
+    camera.aspect = width / height;
+    camera.position.z = camera.aspect < 1 ? 8 / camera.aspect : 8;
+    camera.updateProjectionMatrix();
+    render();
+  }
+
+  // Met vlak 0 naar de camera ligt het tegenoverliggende vlak plat op tafel.
+  const finalRotation = faces[0].label.quaternion.clone().invert();
+  die.quaternion.copy(finalRotation);
+  new ResizeObserver(resize).observe(stage);
+
+  function roll(letters) {
+    setLetters(letters);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      render();
+      return Promise.resolve();
+    }
+    const direction = Math.random() * Math.PI * 2;
+    const from = new THREE.Vector3(Math.cos(direction), Math.sin(direction), 0).multiplyScalar(9);
+    const axis = new THREE.Vector3(0, 0, 1).cross(from).normalize();
+    const spin = new THREE.Quaternion();
+    const turns = -(4 + Math.random() * 2) * Math.PI;
+    const duration = 1900;
+    const start = performance.now();
+    let bounces = 0;
+    return new Promise(resolve => {
+      function frame(now) {
+        const progress = Math.min(1, Math.max(0, (now - start) / duration));
+        const left = (1 - progress) ** 3;
+        if (Math.floor(progress * 4) > bounces) {
+          bounces = Math.floor(progress * 4);
+          playKnock(1 - bounces * 0.18);
+        }
+        die.position.copy(from).multiplyScalar(left);
+        die.position.z = Math.abs(Math.sin(progress * Math.PI * 4)) * 2 * (1 - progress) ** 2;
+        die.quaternion.copy(finalRotation).premultiply(spin.setFromAxisAngle(axis, -turns * left));
+        render();
+        progress < 1 ? requestAnimationFrame(frame) : resolve();
+      }
+      requestAnimationFrame(frame);
+    });
+  }
+
+  setLetters(lettersForFaces([...active], '?'));
+  resize();
+  function setColor(color) {
+    table.material.color.set(color);
+    render();
+  }
+
+  return { roll, setColor };
+}
+
+const dieReady = createDie($('stage')).catch(error => {
+  console.warn('3D niet beschikbaar', error);
+  $('stage').querySelector('canvas')?.remove();
+  $('flat').textContent = '?';
+  return { roll: async letters => { $('flat').textContent = letters[0]; }, setColor: () => {} };
+});
+
+function save(key, value) {
+  try {
+    localStorage.setItem(STORAGE_PREFIX + key, value);
+  } catch {
+    // Zonder opslag geldt de instelling alleen voor deze keer.
+  }
+}
+
+function load(key) {
+  try {
+    return localStorage.getItem(STORAGE_PREFIX + key);
+  } catch {
+    return null;
+  }
+}
+
+async function setColor(color) {
+  $('color').value = color;
+  document.documentElement.style.setProperty('--table', color);
+  document.querySelector('meta[name="theme-color"]').content = color;
+  (await dieReady).setColor(color);
+}
+
+function changeColor(color) {
+  setColor(color);
+  save('color', color);
+}
+
+function showUsed() {
+  $('used').textContent = 'Laatste letters: ' + (blockedLetters(history).join(', ') || 'geen');
+}
+
+function showBig(letter) {
+  $('big').textContent = letter;
+  $('big').classList.add('show');
+}
+
+async function roll() {
+  if (rolling) return;
+  unlockAudio();
+  const letters = ALPHABET.filter(letter => active.has(letter));
+  const letter = pickLetter(letters, history);
+  if (!letter) {
+    $('message').textContent = 'Geen letters over. Zet er minstens ' + (COOLDOWN + 1) + ' aan of wis de gegooide letters.';
+    return;
+  }
+  rolling = true;
+  $('roll').disabled = $('reset').disabled = $('timer').disabled = true;
+  $('message').textContent = '';
+  $('big').classList.remove('show');
+  resetTimer();
+  const die = await dieReady;
+  await die.roll(lettersForFaces(letters, letter));
+  showBig(letter);
+  playLanding();
+  startTimer();
+  history.push(letter);
+  showUsed();
+  $('message').textContent = 'De letter is ' + letter;
+  rolling = false;
+  $('roll').disabled = $('reset').disabled = $('timer').disabled = false;
+}
+
+function stopTimer() {
+  clearInterval(ticker);
+  ticker = null;
+  $('timer').textContent = 'Start timer';
+}
+
+function setDuration(seconds) {
+  duration = seconds;
+  $('minutes').value = Math.floor(seconds / 60);
+  $('seconds').value = seconds % 60;
+}
+
+function resetTimer() {
+  stopTimer();
+  $('clock').textContent = formatTime(duration);
+}
+
+function changeDuration() {
+  setDuration(toDuration($('minutes').value, $('seconds').value));
+  resetTimer();
+  save('duration', duration);
+}
+
+function loadDuration() {
+  const saved = load('duration');
+  if (saved) setDuration(toDuration(0, saved));
+  resetTimer();
+}
+
+function startTimer() {
+  resetTimer();
+  if (duration === 0) return;
+  let shown = null;
+  const end = Date.now() + duration * 1000;
+  $('timer').textContent = 'Stop timer';
+  ticker = setInterval(() => {
+    const seconds = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    $('clock').textContent = formatTime(seconds);
+    if (seconds !== shown && seconds > 0 && seconds <= 5) playTone(1000, 0.3, 0.07);
+    shown = seconds;
+    if (seconds === 0) {
+      stopTimer();
+      playAlarm();
+      $('message').textContent = 'Tijd is om!';
+    }
+  }, 200);
+}
+
+ALPHABET.forEach(letter => {
+  const button = document.createElement('button');
+  button.textContent = letter;
+  button.setAttribute('aria-pressed', active.has(letter));
+  button.onclick = () => {
+    active.has(letter) ? active.delete(letter) : active.add(letter);
+    button.setAttribute('aria-pressed', active.has(letter));
+  };
+  $('letters').appendChild(button);
+});
+
+function setFull(on) {
+  document.body.classList.toggle('full', on);
+  $('fullscreen').textContent = on ? 'Sluiten' : 'Volledig scherm';
+}
+
+// Zonder ondersteuning (zoals op iPhone) blijft alleen de grote weergave over.
+async function toggleFullscreen() {
+  const on = !document.body.classList.contains('full');
+  setFull(on);
+  try {
+    if (on) await document.documentElement.requestFullscreen?.();
+    else if (document.fullscreenElement) await document.exitFullscreen();
+  } catch (error) {
+    console.warn('Volledig scherm niet beschikbaar', error);
+  }
+}
+
+document.addEventListener('fullscreenchange', () => setFull(Boolean(document.fullscreenElement)));
+document.addEventListener('keydown', event => {
+  if (event.key.toLowerCase() !== 'f' || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  toggleFullscreen();
+});
+$('fullscreen').onclick = toggleFullscreen;
+$('roll').onclick = roll;
+// Tijdens de ronde gooit een tik op de dobbelsteen niet per ongeluk opnieuw.
+$('stage').onclick = () => ticker || roll();
+$('sound').onclick = () => {
+  muted = !muted;
+  $('sound').textContent = muted ? 'Geluid aanzetten' : 'Geluid uitzetten';
+  unlockAudio();
+  playTone(660, 0.35, 0.18);
+};
+$('timer').onclick = () => {
+  unlockAudio();
+  if (duration === 0) $('message').textContent = 'Stel eerst een tijd in.';
+  ticker ? resetTimer() : startTimer();
+};
+$('minutes').onchange = changeDuration;
+$('seconds').onchange = changeDuration;
+loadDuration();
+$('color').oninput = () => changeColor($('color').value);
+$('color-reset').onclick = () => changeColor(DEFAULT_COLOR);
+setColor(toColor(load('color')));
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(error => console.warn('Offline gebruik niet beschikbaar', error));
+}
+$('reset').onclick = () => {
+  history = [];
+  $('message').textContent = '';
+  showUsed();
+};
+</script>
+</body>
+</html>
