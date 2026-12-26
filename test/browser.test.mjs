@@ -160,6 +160,22 @@ test('als PWA werkt de app na het eerste bezoek ook offline', async () => {
   }
 });
 
+test('het aantal geblokkeerde beurten is instelbaar en blijft bewaard', async () => {
+  await page.goto(url);
+  await page.click('summary');
+  await page.fill('#cooldown', '2');
+  await page.press('#cooldown', 'Tab');
+  await page.reload();
+  assert.equal(await page.inputValue('#cooldown'), '2');
+  const rolled = [];
+  for (let i = 0; i < 4; i++) {
+    await page.click('#roll');
+    await page.waitForSelector('#roll:enabled');
+    rolled.push(await page.textContent('#big'));
+  }
+  assert.equal(await page.textContent('#used'), 'Laatste letters: ' + rolled.slice(-2).join(', '));
+});
+
 test('knop en F-toets zetten volledig scherm aan en uit', async () => {
   await page.goto(url);
   await page.click('#fullscreen');

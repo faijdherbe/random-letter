@@ -70,6 +70,10 @@ body.full #clock { min-width: 130px; font-size: 56px; line-height: 1; }
 <input id="color" type="color" value="#6f4568">
 <button id="color-reset">Standaardkleur</button>
 </div>
+<div class="row">
+<label for="cooldown">Beurten geblokkeerd na worp</label>
+<input id="cooldown" type="number" inputmode="numeric" min="0" max="25" value="10">
+</div>
 <p>Letters op de dobbelsteen</p>
 <div id="letters" class="row"></div>
 </details>
@@ -80,7 +84,8 @@ const ALPHABET = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 const DEFAULT_OFF = [...'QUVXYZ'];
 const DEFAULT_COLOR = '#6f4568';
 const FACE_COUNT = 20;
-const COOLDOWN = 10;
+const DEFAULT_COOLDOWN = 10;
+const MAX_COOLDOWN = ALPHABET.length - 1;
 const MAX_SECONDS = 10 * 60;
 
 function shuffle(items, random = Math.random) {
@@ -92,13 +97,19 @@ function shuffle(items, random = Math.random) {
   return result;
 }
 
-function blockedLetters(history) {
-  return history.slice(-COOLDOWN);
+function toCooldown(value) {
+  const turns = Math.round(Number(value ?? NaN));
+  if (value === '' || Number.isNaN(turns)) return DEFAULT_COOLDOWN;
+  return Math.min(MAX_COOLDOWN, Math.max(0, turns));
 }
 
-// Een gegooide letter doet de volgende 10 beurten niet mee.
-function pickLetter(active, history, random = Math.random) {
-  const blocked = blockedLetters(history);
+function blockedLetters(history, cooldown) {
+  return history.slice(Math.max(0, history.length - cooldown));
+}
+
+// Een gegooide letter doet de volgende beurten (cooldown) niet mee.
+function pickLetter(active, history, cooldown, random = Math.random) {
+  const blocked = blockedLetters(history, cooldown);
   const pool = active.filter(letter => !blocked.includes(letter));
   return pool.length ? pool[Math.floor(random() * pool.length)] : null;
 }
@@ -136,6 +147,7 @@ let ticker = null;
 let audio = null;
 let muted = false;
 let duration = 180;
+let cooldown = DEFAULT_COOLDOWN;
 
 // Browsers staan geluid pas toe na een tik of klik, dus dit draait bij elke bediening.
 function unlockAudio() {
@@ -357,7 +369,7 @@ function changeColor(color) {
 }
 
 function showUsed() {
-  $('used').textContent = 'Laatste letters: ' + (blockedLetters(history).join(', ') || 'geen');
+  $('used').textContent = 'Laatste letters: ' + (blockedLetters(history, cooldown).join(', ') || 'geen');
 }
 
 function showBig(letter) {
@@ -369,9 +381,9 @@ async function roll() {
   if (rolling) return;
   unlockAudio();
   const letters = ALPHABET.filter(letter => active.has(letter));
-  const letter = pickLetter(letters, history);
+  const letter = pickLetter(letters, history, cooldown);
   if (!letter) {
-    $('message').textContent = 'Geen letters over. Zet er minstens ' + (COOLDOWN + 1) + ' aan of wis de gegooide letters.';
+    $('message').textContent = 'Geen letters over. Zet er minstens ' + (cooldown + 1) + ' aan, blokkeer korter of wis de gegooide letters.';
     return;
   }
   rolling = true;
@@ -490,6 +502,17 @@ $('timer').onclick = () => {
 $('minutes').onchange = changeDuration;
 $('seconds').onchange = changeDuration;
 loadDuration();
+function setCooldown(turns) {
+  cooldown = turns;
+  $('cooldown').value = turns;
+  showUsed();
+}
+
+$('cooldown').onchange = () => {
+  setCooldown(toCooldown($('cooldown').value));
+  save('cooldown', cooldown);
+};
+setCooldown(toCooldown(load('cooldown')));
 $('color').oninput = () => changeColor($('color').value);
 $('color-reset').onclick = () => changeColor(DEFAULT_COLOR);
 setColor(toColor(load('color')));
